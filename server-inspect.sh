@@ -16,8 +16,8 @@ set -o pipefail
 export LC_ALL=C
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin:/snap/bin"
 
-VERSION="2.0.0"
-COLOR=1; QUICK=0; OUTFILE=""; JSON=0; NOLOGIN=0
+VERSION="2.1.0"
+COLOR=1; QUICK=0; OUTFILE=""; JSON=0; NOLOGIN=0; VERBOSE=0
 
 usage() {
   cat <<'EOF'
@@ -29,6 +29,7 @@ Usage: sudo bash server-inspect.sh [options]
   -o, --output FILE   also save the text report (no colors) to FILE
   -j, --json          print the result as JSON instead of text (for fleet.sh, jq, ...)
   -n, --no-color      no colored output
+  -v, --verbose       in the summary, also show how each program was detected
   -q, --quick         skip slower checks (packages, updates, SMART, WordPress search)
       --no-login      don't log in to databases and don't run commands inside
                       containers (skips database lists and container app versions)
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
     -j|--json)     JSON=1 ;;
     -n|--no-color) COLOR=0 ;;
     -q|--quick)    QUICK=1 ;;
+    -v|--verbose)  VERBOSE=1 ;;
     --no-login)    NOLOGIN=1 ;;
     -h|--help)     usage ;;
     *) echo "Unknown option: $1 (try --help)" >&2; exit 2 ;;
@@ -80,8 +82,16 @@ section() {
 # Everything shown with kv also ends up in the JSON output
 declare -a FACTS=() FOUND=() WARNINGS=() DBS=() BACKUPS=() CERTS=() CINFO=() SNAPS=()
 kv()    { FACTS+=("$CUR_SECTION"$'\t'"$1"$'\t'"$2"); printf '  %s%-18s%s %s\n' "$D" "$1" "$R" "$2"; }
-# found CATEGORY NAME EVIDENCE [VERSION]
-found() { FOUND+=("$1"$'\t'"$2"$'\t'"$3"$'\t'"${4:-}"); }
+# found CATEGORY NAME EVIDENCE [VERSION] [WHERE]
+found() { FOUND+=("$1"$'\t'"$2"$'\t'"$3"$'\t'"${4:-}"$'\t'"${5:-host}"); }
+# "host\ndocker:web\ndocker:cache" -> "host · docker: web, cache"
+fmt_where() {
+  awk 'NF { t=$0; n=""; if (index($0,":")) { t=substr($0,1,index($0,":")-1); n=substr($0,index($0,":")+1) }
+            if (!(t in seen)) { seen[t]=1; order[++k]=t }
+            if (n!="" && !((t SUBSEP n) in have)) { have[t SUBSEP n]=1; c[t]++; if (c[t]<=3) names[t]=names[t] (names[t]==""?"":", ") n } }
+       END { for (i=1;i<=k;i++) { t=order[i]; x=t; if (names[t]!="") x=t ": " names[t] (c[t]>3 ? " +" (c[t]-3) " more" : "");
+             out=out (i>1?" · ":"") x } print out }' | sed 's/^$/host/'
+}
 # flag SEVERITY(CRIT|WARN|INFO) AREA MESSAGE
 flag()  { WARNINGS+=("$1"$'\t'"$2"$'\t'"$3"); }
 to_epoch()   { date -d "$1" +%s 2>/dev/null; }
@@ -1030,14 +1040,15 @@ nextcloud_in_container() { # name -> version (reads version.php inside the conta
 }
 
 detect_services() {
-  local cat_ name preg ureg ireg ev hits pids ports n origins ver label onlysnap
+  local cat_ name preg ureg ireg ev hits pids ports n origins ver label onlysnap wl
   while IFS=';' read -r cat_ name preg ureg ireg; do
     [ -z "$cat_" ] && continue
-    ev=""; ver=""; label="$name"; onlysnap=""
+    ev=""; ver=""; label="$name"; onlysnap=""; wl=""
     if [ "$preg" != "-" ]; then
       hits=$(RE="$preg" awk -F'\t' 'BEGIN{re=tolower(ENVIRON["RE"])} (tolower($2) ~ re || tolower($3) ~ re) {print $1 "\t" $2 "\t" $4}' <<<"$PROCS" 2>/dev/null)
       if [ -n "$hits" ]; then
         n=$(wc -l <<<"$hits")
+        wl="$wl$(cut -f3 <<<"$hits" | sort -u)"$'\n'
         pids=$(cut -f1 <<<"$hits" | paste -sd '|' -)
         ports=$(RE="pid=($pids)," awk -F'\t' '$3 ~ ENVIRON["RE"] {print $2}' <<<"$LISTEN" | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | paste -sd ',' -)
         origins=$(cut -f3 <<<"$hits" | sort | uniq -c | awk '{printf "%s%s ×%d", s, $2, $1; s=", "}')
@@ -1057,11 +1068,12 @@ detect_services() {
     fi
     if [ "$ureg" != "-" ] && [ -n "$UNITS" ]; then
       hits=$(grep -Ei -- "$ureg" <<<"$UNITS" | head -3 | paste -sd ' ' -)
-      if [ -n "$hits" ]; then ev="${ev:+$ev; }unit $hits"; [ -z "$ver" ] && [ -z "$onlysnap" ] && ver=$(version_of "$name"); fi
+      if [ -n "$hits" ]; then ev="${ev:+$ev; }unit $hits"; [ -z "$onlysnap" ] && wl="${wl}host"$'\n'; [ -z "$ver" ] && [ -z "$onlysnap" ] && ver=$(version_of "$name"); fi
     fi
     if [ "$ireg" != "-" ] && [ -n "$CONTAINERS" ]; then
-      hits=$(RE="$ireg" awk -F'\t' 'BEGIN{re=tolower(ENVIRON["RE"])} tolower($3) ~ re {print $2 "\t" $3}' <<<"$CONTAINERS" | head -3)
+      hits=$(RE="$ireg" awk -F'\t' 'BEGIN{re=tolower(ENVIRON["RE"])} tolower($3) ~ re {print $2 "\t" $3 "\t" $1}' <<<"$CONTAINERS" | head -3)
       if [ -n "$hits" ]; then
+        wl="$wl$(awk -F'\t' '{print $3 ":" $1}' <<<"$hits")"$'\n'
         ev="${ev:+$ev; }container $(awk -F'\t' '{printf "%s%s (%s)", s, $1, $2; s=", "}' <<<"$hits")"
         if [ -z "$ver" ]; then
           local cname; cname=$(head -1 <<<"$hits" | cut -f1)
@@ -1070,7 +1082,7 @@ detect_services() {
         fi
       fi
     fi
-    [ -n "$ev" ] && found "$cat_" "$label" "$ev" "$ver"
+    [ -n "$ev" ] && found "$cat_" "$label" "$ev" "$ver" "$(sort -u <<<"$wl" | awk '$0=="host"{print; next} {r=r $0 "\n"} END{printf "%s", r}' | fmt_where)"
   done <<<"$CATALOG"
 
   # --- special checks
@@ -1083,22 +1095,22 @@ detect_services() {
   local nc
   for nc in /var/www/nextcloud /var/www/html/nextcloud /var/www/html /usr/share/nextcloud /srv/nextcloud /opt/nextcloud /usr/share/webapps/nextcloud; do
     if [ -f "$nc/occ" ] && [ -f "$nc/version.php" ]; then
-      found "Cloud / collab" "Nextcloud (host install)" "$nc" "$(grep -oE "OC_VersionString = '[^']+'" "$nc/version.php" | cut -d"'" -f2)"
+      found "Cloud / collab" "Nextcloud (host install)" "$nc" "$(grep -oE "OC_VersionString = '[^']+'" "$nc/version.php" | cut -d"'" -f2)" "host: $nc"
     fi
   done
   # Snaps: Nextcloud and every other snap that runs services
   local s sn sv sc ss
   for s in "${SNAPS[@]}"; do
     IFS=$'\t' read -r sn sv sc ss <<<"$s"
-    if [ "$sn" = nextcloud ]; then found "Cloud / collab" "Nextcloud (snap)" "snap nextcloud ($sc), services: ${ss:-none running}" "$sv"; continue; fi
+    if [ "$sn" = nextcloud ]; then found "Cloud / collab" "Nextcloud (snap)" "snap nextcloud ($sc), services: ${ss:-none running}" "$sv" "snap: nextcloud"; continue; fi
     [ -z "$ss" ] && continue
     printf '%s\n' "${FOUND[@]}" | grep -qE "snap: $sn\)|snap\.$sn\.|snap:$sn " && continue
-    found "Snap apps" "$sn" "snap ($sc), services: $ss" "$sv"
+    found "Snap apps" "$sn" "snap ($sc), services: $ss" "$sv" "snap: $sn"
   done
   if [ "$QUICK" = 0 ]; then
     local wp
     wp=$(find /var/www /srv /home -maxdepth 4 -name wp-config.php 2>/dev/null | head -5 | xargs -r -n1 dirname | paste -sd ' ' -)
-    [ -n "$wp" ] && found "Cloud / collab" "WordPress (host install)" "$wp"
+    [ -n "$wp" ] && found "Cloud / collab" "WordPress (host install)" "$wp" "" "host: $wp"
   fi
   if [ -r /etc/exports ] && grep -qvE '^\s*(#|$)' /etc/exports && ! printf '%s\n' "${FOUND[@]}" | grep -q $'\tNFS server\t'; then
     found "File sharing" "NFS server" "exports configured in /etc/exports (service may be stopped)"
@@ -1119,11 +1131,14 @@ report_warnings() {
 report_summary() {
   section "SUMMARY — DETECTED SERVER SOFTWARE"
   if [ ${#FOUND[@]} -eq 0 ]; then note "Nothing recognised."; return; fi
-  local last="" c n e v
-  while IFS=$'\t' read -r c n e v; do
+  local last="" c n e v w
+  printf '  %s%-36s %-16s %s%s\n' "$D" "" "VERSION" "RUNS ON" "$R"
+  while IFS=$US read -r c n e v w; do
     if [ "$c" != "$last" ]; then printf '\n  %s%s%s\n' "$B$GRN" "$c" "$R"; last="$c"; fi
-    printf '    %s✔%s %-34s %s%-16s%s %s%s%s\n' "$GRN" "$R" "$n" "$B" "${v:--}" "$R" "$D" "$e" "$R"
-  done < <(printf '%s\n' "${FOUND[@]}" | sort -t$'\t' -k1,1 -k2,2 -u)
+    [ ${#n} -gt 34 ] && n="${n:0:33}…"
+    printf '    %s✔%s %-34s %s%-16s%s %s\n' "$GRN" "$R" "$n" "$B" "${v:0:16}" "$R" "$w"
+    [ "$VERBOSE" = 1 ] && printf '      %s%s%s\n' "$D" "$e" "$R"
+  done < <(printf '%s\n' "${FOUND[@]}" | sort -t$'\t' -k1,1 -k2,2 -u | tr '\t' "$US")
 
   section "UNRECOGNISED LISTENERS (worth a look)"
   local known proto addr proc pn unknown=""
@@ -1174,7 +1189,7 @@ emit_json() { # $1 = text report
   printf '"host":%s,' "$(jstr "$(hostname -f 2>/dev/null || cat /proc/sys/kernel/hostname)")"
   printf '"counts":{"critical":%d,"warnings":%d,"services":%d},' "$cr" "$wr" "${#FOUND[@]}"
   printf '"facts":'; printf '%s\n' "${FACTS[@]}" | jrows "section key value"; printf ','
-  printf '"services":'; printf '%s\n' "${FOUND[@]}" | sort -u | jrows "category name evidence version"; printf ','
+  printf '"services":'; printf '%s\n' "${FOUND[@]}" | sort -u | jrows "category name evidence version where"; printf ','
   printf '"warnings":'; printf '%s\n' "${WARNINGS[@]}" | sort -u | jrows "severity area message"; printf ','
   printf '"listening":'; jrows "proto address process" <<<"$LISTEN"; printf ','
   printf '"containers":'; printf '%s\n' "${CINFO[@]}" | jrows "runtime name image restart health privileged docker_socket mounts image_created version"; printf ','

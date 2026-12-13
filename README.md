@@ -22,6 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/libre-data/server-inspect/main/serv
 |---|---|
 | `-o FILE` | also save the text report (no colors) to FILE |
 | `-j`, `--json` | output JSON instead of text (used by `fleet.sh`, handy with `jq`) |
+| `-v` | in the summary, also show how each program was detected (processes, ports, units) |
 | `-n` | no colors |
 | `-q` | quick mode: skip package counts, pending updates, SMART, WordPress search |
 | `--no-login` | don't log in to databases and don't run anything inside containers |
@@ -76,8 +77,8 @@ Extra SSH options: `./fleet.sh -s "-i ~/.ssh/admin_key -J jumphost" servers.txt`
 - **Databases**: the databases inside MySQL/MariaDB, PostgreSQL and Redis, with sizes — on the host and in containers
 - **Backups**: backup timers, cron jobs, Proxmox vzdump, Veeam, backup containers — and when they last ran
 - **Firewall & security**: ufw/firewalld/nftables/iptables, SSH settings, SELinux/AppArmor, failed services
-- **Summary**: every recognised program (≈150 kinds), grouped by category, **with version** and where it runs
-  (`host`, `docker:<name>`, `snap:<name>`, `lxc:<name>`). Programs that come bundled in a snap are labelled,
+- **Summary**: every recognised program (≈150 kinds), grouped by category, one short line each:
+  name, **version** and where it runs (`host`, `docker: <name>`, `snap: <name>`, `lxc: <name>`). Add `-v` to see how each was detected. Programs that come bundled in a snap are labelled,
   e.g. "Apache httpd (part of snap: nextcloud)".
 - **Warnings — things to check**, sorted by severity, for example:
   - CRIT: certificate expired or expiring within 14 days, degraded RAID/ZFS, failing disk, disk ≥95% full,

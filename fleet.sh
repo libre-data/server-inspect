@@ -133,17 +133,17 @@ with open(os.path.join(out, "summary.csv"), "w", newline="", encoding="utf-8") a
 # CSV: one row per service per server (good for filtering in a spreadsheet)
 with open(os.path.join(out, "services.csv"), "w", newline="", encoding="utf-8") as fh:
     w = csv.writer(fh)
-    w.writerow(["server", "category", "service", "version", "evidence"])
+    w.writerow(["server", "category", "service", "version", "runs_on", "evidence"])
     for h in hosts:
         for s in h["services"]:
-            w.writerow([h["_name"], s["category"], s["name"], s["version"], s["evidence"]])
+            w.writerow([h["_name"], s["category"], s["name"], s["version"], s.get("where", ""), s["evidence"]])
 
 # HTML
 e = html.escape
 rows = []
 for h in sorted(hosts, key=lambda h: (-h["counts"]["critical"], -h["counts"]["warnings"], h["_name"])):
     f = h["_facts"]
-    chips = "".join(f'<span class="chip" title="{e(s["evidence"])}">{e(svc_label(s))}</span>' for s in sorted(h["services"], key=lambda s: (s["category"], s["name"])))
+    chips = "".join(f'<span class="chip" title="{e(s.get("where", "") + " — " + s["evidence"])}">{e(svc_label(s))}</span>' for s in sorted(h["services"], key=lambda s: (s["category"], s["name"])))
     probs = "".join(f'<li class="{x["severity"].lower()}"><b>{e(x["severity"])}</b> {e(x["message"])}</li>'
                     for x in h["warnings"] if x["severity"] in ("CRIT", "WARN"))
     badge = ""
